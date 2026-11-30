@@ -1,0 +1,63 @@
+# Maintainer: zipzip11 <87116040+zipzip11@users.noreply.github.com>
+# Based on the official Arch package by kpcyrd and Caleb Maclennan.
+#
+# gurk built from the hide-muted-channels fork: muted chats are hidden from the
+# channel list and the channel switcher, and stay hidden; `alt-h` reveals them
+# for the current session, `hide_muted_channels = false` in gurk.toml turns the
+# behaviour off.
+#
+# To package a newer state of the fork, set _commit to the wanted commit and
+# update _rev (commits since v0.11.0) in pkgver.
+
+pkgname=gurk-hide-muted
+pkgver=0.11.0.r1.g5326406
+pkgrel=1
+_commit=53264061376572c354a908b607dadbf8bdd18a50
+pkgdesc="Signal Messenger client for terminal (fork: muted chats stay hidden)"
+url='https://github.com/zipzip11/gurk-rs'
+arch=('x86_64' 'aarch64')
+license=('AGPL-3.0-only')
+depends=(
+  glibc # libc.so libm.so
+  gcc-libs # libgcc_s.so
+)
+makedepends=(
+  'cargo'
+  'git'
+  'protobuf' # protoc, for the libsignal protocol definitions
+)
+provides=('gurk')
+conflicts=('gurk')
+options=(!lto)
+source=("$pkgname::git+$url.git#commit=$_commit")
+b2sums=('SKIP')
+
+prepare() {
+  cd "$pkgname"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  # SQLCipher is linked statically through the crate's
+  # libsqlite3-sys/bundled-sqlcipher-custom-crypto feature, so the package
+  # needs no sqlcipher at run time. To link the system library instead, add
+  # sqlcipher to depends() and makedepends() and prefix the command below with
+  # LIBSQLITE3_SYS_USE_PKG_CONFIG=1, as the official gurk package does.
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname"
+  cargo test --frozen --release --lib
+  target/release/gurk --help >/dev/null
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 target/release/gurk "$pkgdir/usr/bin/gurk"
+  install -Dm644 LICENSE-AGPL-3.0 "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
+
+# vim: ts=2 sw=2 et:
