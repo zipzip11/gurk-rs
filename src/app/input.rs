@@ -67,7 +67,8 @@ impl App {
             }
             Command::ToggleChannelModal => {
                 if !self.select_channel.is_shown {
-                    self.select_channel.reset(&*self.storage);
+                    let hide_muted = self.hides_muted_channels();
+                    self.select_channel.reset(&*self.storage, hide_muted);
                 }
                 self.select_channel.is_shown = !self.select_channel.is_shown;
             }
@@ -107,6 +108,7 @@ impl App {
                 self.help_scroll.0 += 1
             }
             Command::ToggleMuteChannel => self.toggle_mute_channel(),
+            Command::ToggleHiddenChannels => self.toggle_hidden_channels(),
             Command::ToggleChannelList => self.toggle_channel_list(),
             Command::OpenEditor => {
                 self.open_editor_requested = true;

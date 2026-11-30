@@ -66,7 +66,7 @@ impl App {
     pub fn select_previous_channel(&mut self) {
         self.reset_unread_messages();
         let old = self.selected_channel_id();
-        self.channels.previous();
+        self.step_channel_selection(false);
         let new = self.selected_channel_id();
         self.swap_channel_draft(old, new);
         self.on_channel_changed();
@@ -75,10 +75,66 @@ impl App {
     pub fn select_next_channel(&mut self) {
         self.reset_unread_messages();
         let old = self.selected_channel_id();
-        self.channels.next();
+        self.step_channel_selection(true);
         let new = self.selected_channel_id();
         self.swap_channel_draft(old, new);
         self.on_channel_changed();
+    }
+
+    /// Moves the selection to the next/previous *visible* channel.
+    ///
+    /// Like [`crate::util::StatefulList`], the selection stops at the ends of the list instead of
+    /// wrapping around. Hidden channels are stepped over.
+    pub(crate) fn step_channel_selection(&mut self, forward: bool) {
+        let visible: Vec<usize> = self.visible_channel_indices().collect();
+        let (Some(&first), Some(&last)) = (visible.first(), visible.last()) else {
+            self.channels.state.select(None);
+            return;
+        };
+        let Some(current) = self.channels.state.selected() else {
+            self.channels.state.select(Some(first));
+            return;
+        };
+        let selected = match visible.iter().position(|&idx| idx == current) {
+            // selection is visible: step to the neighbor, clamped at the ends
+            Some(pos) if forward => visible[(pos + 1).min(visible.len() - 1)],
+            Some(pos) => visible[pos.saturating_sub(1)],
+            // selection became hidden: continue in the requested direction from where it was
+            None if forward => visible
+                .iter()
+                .copied()
+                .find(|&idx| idx > current)
+                .unwrap_or(last),
+            None => visible
+                .iter()
+                .rev()
+                .copied()
+                .find(|&idx| idx < current)
+                .unwrap_or(first),
+        };
+        self.channels.state.select(Some(selected));
+    }
+
+    /// Moves the selection off a hidden channel, keeping it as close as possible.
+    ///
+    /// Does nothing if the selected channel is visible.
+    pub(crate) fn reselect_visible_channel(&mut self) {
+        let visible: Vec<usize> = self.visible_channel_indices().collect();
+        let (Some(&first), Some(&last)) = (visible.first(), visible.last()) else {
+            self.channels.state.select(None);
+            return;
+        };
+        let selected = match self.channels.state.selected() {
+            Some(current) if visible.contains(&current) => return,
+            // prefer the next visible channel below, otherwise the one above
+            Some(current) => visible
+                .iter()
+                .copied()
+                .find(|&idx| idx > current)
+                .unwrap_or(last),
+            None => first,
+        };
+        self.channels.state.select(Some(selected));
     }
 
     pub fn on_pgup(&mut self) {
@@ -427,6 +483,8 @@ impl App {
     /// Reset dwell tracking when channel selection changes
     pub fn on_channel_changed(&mut self) {
         let Some(channel) = self.channels.selected_item() else {
+            // nothing selected, e.g. every channel is muted and hidden
+            self.window = None;
             return;
         };
         let pos = self.positions.entry(channel.id).or_default();
@@ -447,6 +505,19 @@ impl App {
                 channel.muted = !channel.muted;
                 true
             });
+        // muting the selected channel hides it, so move the selection to a visible one
+        if self
+            .selected_channel()
+            .is_some_and(|channel| self.is_channel_hidden(channel))
+        {
+            let old = self.selected_channel_id();
+            self.reselect_visible_channel();
+            let new = self.selected_channel_id();
+            if old != new {
+                self.swap_channel_draft(old, new);
+                self.on_channel_changed();
+            }
+        }
     }
 
     /// Activate expire timers for messages in the currently viewed channel.
@@ -518,4 +589,155 @@ impl App {
 /// Whether the name is empty, a phone number or the user id itself
 fn is_placeholder_name(uuid: Uuid, name: &str) -> bool {
     name.is_empty() || util::is_phone_number(name) || Uuid::parse_str(name) == Ok(uuid)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::tests::test_app;
+    use crate::data::{Channel, ChannelId, TypingSet};
+
+    use super::*;
+
+    /// Adds a channel named `name` to the app and returns its index in the channel list
+    fn add_channel(app: &mut App, name: &str, muted: bool) -> usize {
+        app.store_channel(Channel {
+            id: ChannelId::User(Uuid::new_v4()),
+            name: name.to_string(),
+            group_data: None,
+            unread_messages: 0,
+            muted,
+            typing: TypingSet::SingleTyping(None),
+            expire_timer: None,
+        });
+        app.channels.items.len() - 1
+    }
+
+    /// `[test (visible), muted (hidden), visible]` with the first channel selected
+    async fn app_with_hidden_channel() -> (App, usize, usize) {
+        let (mut app, _events, _sent) = test_app().await;
+        assert!(app.config.hide_muted_channels, "hiding is the default");
+        let muted = add_channel(&mut app, "muted", true);
+        let visible = add_channel(&mut app, "visible", false);
+        app.channels.state.select(Some(0));
+        (app, muted, visible)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_muted_channels_are_hidden_by_default() {
+        let (app, muted, visible) = app_with_hidden_channel().await;
+        assert!(app.hides_muted_channels());
+        assert_eq!(app.visible_channel_indices().collect::<Vec<_>>(), [0, 2]);
+        assert!(app.is_channel_hidden(&app.channels.items[muted]));
+        assert!(!app.is_channel_hidden(&app.channels.items[visible]));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_muted_channels_shown_when_config_disables_hiding() {
+        let (mut app, muted, _visible) = app_with_hidden_channel().await;
+        app.config.hide_muted_channels = false;
+        assert!(!app.hides_muted_channels());
+        assert_eq!(app.visible_channel_indices().collect::<Vec<_>>(), [0, 1, 2]);
+        assert!(!app.is_channel_hidden(&app.channels.items[muted]));
+
+        // and the muted channel takes part in navigation again
+        app.select_next_channel();
+        assert_eq!(app.channels.state.selected(), Some(muted));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_navigation_skips_hidden_channels() {
+        let (mut app, _muted, visible) = app_with_hidden_channel().await;
+
+        app.select_next_channel();
+        assert_eq!(app.channels.state.selected(), Some(visible));
+        // stops at the end instead of wrapping around
+        app.select_next_channel();
+        assert_eq!(app.channels.state.selected(), Some(visible));
+
+        app.select_previous_channel();
+        assert_eq!(app.channels.state.selected(), Some(0));
+        app.select_previous_channel();
+        assert_eq!(app.channels.state.selected(), Some(0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_toggle_hidden_channels_reveals_and_hides() {
+        let (mut app, muted, visible) = app_with_hidden_channel().await;
+
+        app.toggle_hidden_channels();
+        assert!(!app.hides_muted_channels());
+        assert_eq!(app.visible_channel_indices().collect::<Vec<_>>(), [0, 1, 2]);
+
+        // the revealed channel can be selected, e.g. to unmute it
+        app.select_next_channel();
+        assert_eq!(app.channels.state.selected(), Some(muted));
+
+        // hiding again moves the selection off the now hidden channel
+        app.toggle_hidden_channels();
+        assert!(app.hides_muted_channels());
+        assert_eq!(app.channels.state.selected(), Some(visible));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_muting_selected_channel_moves_selection() {
+        let (mut app, _muted, _visible) = app_with_hidden_channel().await;
+
+        app.toggle_mute_channel();
+        assert!(app.channels.items[0].muted);
+        // channel 1 is muted as well, so the selection lands on channel 2
+        assert_eq!(app.channels.state.selected(), Some(2));
+
+        // unmuting from a revealed list keeps the selection
+        app.toggle_hidden_channels();
+        app.channels.state.select(Some(0));
+        app.toggle_mute_channel();
+        assert!(!app.channels.items[0].muted);
+        assert_eq!(app.channels.state.selected(), Some(0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_muting_every_channel_leaves_nothing_selected() {
+        let (mut app, _muted, _visible) = app_with_hidden_channel().await;
+
+        for idx in [2, 0] {
+            app.channels.state.select(Some(idx));
+            app.toggle_mute_channel();
+        }
+
+        assert_eq!(app.visible_channel_indices().count(), 0);
+        assert_eq!(app.channels.state.selected(), None);
+        assert!(app.selected_channel().is_none());
+        // the chat pane shows "No Channel selected" instead of a hidden channel
+        assert!(app.window.is_none());
+
+        // revealing them brings the selection back
+        app.toggle_hidden_channels();
+        assert_eq!(app.channels.state.selected(), Some(0));
+        assert!(app.window.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_channel_index_at_view_row_skips_hidden_channels() {
+        let (app, _muted, visible) = app_with_hidden_channel().await;
+
+        assert_eq!(app.channel_index_at_view_row(0), Some(0));
+        assert_eq!(app.channel_index_at_view_row(1), Some(visible));
+        assert_eq!(app.channel_index_at_view_row(2), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn test_channel_switcher_excludes_hidden_channels() {
+        let (mut app, _muted, _visible) = app_with_hidden_channel().await;
+
+        let hide_muted = app.hides_muted_channels();
+        app.select_channel.reset(&*app.storage, hide_muted);
+        // sorted by most recent message first: only "test" has one
+        let names: Vec<String> = app.select_channel.filtered_names().collect();
+        assert_eq!(names, ["test", "visible"]);
+
+        app.select_channel.reset(&*app.storage, false);
+        let mut names: Vec<String> = app.select_channel.filtered_names().collect();
+        names.sort();
+        assert_eq!(names, ["muted", "test", "visible"]);
+    }
 }

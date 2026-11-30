@@ -117,7 +117,8 @@ libraries that are not available on crates.io.
   * `ctrl+j / Up` Select previous channel.
   * `ctrl+k / Down` Select next channel.
   * `ctrl+p` Open / close channel selection popup.
-  * `alt+m` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+  * `alt+m / F3` Toggle mute for the selected channel (silences notifications; muted channels are marked with `[M]`).
+  * `alt+h / F2` Reveal / re-hide muted channels (see [Hidden muted channels](#hidden-muted-channels)).
 * Clipboard
   * `alt+y` Copy selected message to clipboard.
 * Help menu
@@ -135,6 +136,25 @@ Image attachments are shown below their message in terminals supporting a graphi
 Ghostty, WezTerm, iTerm2, Sixel), and as colored blocks elsewhere. The maximum height of an image in
 lines is configured with `image_height` in `gurk.toml` (default `10`); `image_height = 0` disables
 inline images.
+
+## Hidden muted channels
+
+Muted channels are hidden from the channel list and from the channel selection popup (`ctrl+p`), so
+muting a chat with `alt+m` takes it out of sight and keeps it there, no matter how many new messages
+arrive in it. Its messages are still received and stored.
+
+Press `alt+h` or `F2` to reveal muted channels for the current session, for instance to select one
+and unmute it with `alt+m` or `F3`; the channel list is titled `Channels (+muted)` while they are
+revealed, and the same key hides them again. The reveal is never written to the config file.
+
+`F2` and `F3` are there because terminal multiplexers and window managers often claim `alt` and
+`ctrl`; either binding can be remapped in `gurk.toml` under `[keybindings.normal]`.
+
+To keep muted channels in the list, as in upstream gurk, set this in `gurk.toml`:
+
+```toml
+hide_muted_channels = false
+```
 
 ## Configuration
 
@@ -207,6 +227,7 @@ delete_message
 open_url
 open_file
 toggle_mute_channel
+toggle_hidden_channels
 ```
 
 ### Example configuration

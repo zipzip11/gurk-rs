@@ -21,14 +21,21 @@ pub(crate) struct ItemData {
 }
 
 impl SelectChannel {
-    pub fn reset(&mut self, storage: &dyn Storage) {
+    /// Rebuilds the list of selectable channels.
+    ///
+    /// When `hide_muted` is set, muted channels are left out, matching the channel list.
+    pub fn reset(&mut self, storage: &dyn Storage, hide_muted: bool) {
         self.input.take();
         self.state = Default::default();
 
-        let items = storage.channels().into_iter().map(|channel| ItemData {
-            channel_id: channel.id,
-            name: channel.name.clone(),
-        });
+        let items = storage
+            .channels()
+            .into_iter()
+            .filter(|channel| !(hide_muted && channel.muted))
+            .map(|channel| ItemData {
+                channel_id: channel.id,
+                name: channel.name.clone(),
+            });
         self.items.clear();
         self.items.extend(items);
 

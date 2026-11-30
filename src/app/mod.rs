@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::Context as _;
 use itertools::Itertools;
+use ratatui::widgets::ListState;
 use regex::Regex;
 use tokio::sync::mpsc;
 use tracing::{debug, error, warn};
@@ -50,6 +51,15 @@ pub struct App {
     pub open_editor_requested: bool,
     display_help: bool,
     show_channel_list: bool,
+    /// Whether muted channels hidden by `config.hide_muted_channels` are revealed
+    ///
+    /// Only for the current session; it is never persisted.
+    show_hidden_channels: bool,
+    /// Selection and scroll state of the rendered (filtered) channel list
+    ///
+    /// Written by the renderer. [`App::channels`] holds the authoritative selection as an index
+    /// into all channels, while this state indexes only the channels that are actually drawn.
+    pub(crate) channels_view: ListState,
     receipt_handler: ReceiptHandler,
     pub input: Input,
     drafts: BTreeMap<ChannelId, Input>,
@@ -117,6 +127,8 @@ impl App {
             open_editor_requested: false,
             display_help: false,
             show_channel_list: true,
+            show_hidden_channels: false,
+            channels_view: ListState::default(),
             receipt_handler: ReceiptHandler::new(),
             input: Default::default(),
             drafts: BTreeMap::new(),
@@ -135,6 +147,8 @@ impl App {
             images,
         };
 
+        // `channels.next()` above selects the first channel, which may be hidden
+        app.reselect_visible_channel();
         app.on_channel_changed();
 
         Ok((app, event_rx))
@@ -329,6 +343,49 @@ impl App {
 
     pub fn toggle_channel_list(&mut self) {
         self.show_channel_list = !self.show_channel_list;
+    }
+
+    /// Whether muted channels are currently kept out of the channel list and the switcher
+    pub(crate) fn hides_muted_channels(&self) -> bool {
+        self.config.hide_muted_channels && !self.show_hidden_channels
+    }
+
+    /// Whether the channel is currently not shown in the channel list
+    pub(crate) fn is_channel_hidden(&self, channel: &Channel) -> bool {
+        channel.muted && self.hides_muted_channels()
+    }
+
+    /// Indices into [`App::channels`] of the channels that are shown, in list order
+    pub(crate) fn visible_channel_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let hide_muted = self.hides_muted_channels();
+        self.channels
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(move |(idx, channel)| (!(hide_muted && channel.muted)).then_some(idx))
+    }
+
+    /// Reveals or re-hides muted channels for the current session
+    pub fn toggle_hidden_channels(&mut self) {
+        self.show_hidden_channels = !self.show_hidden_channels;
+        let old = self.selected_channel_id();
+        self.reselect_visible_channel();
+        let new = self.selected_channel_id();
+        if old != new {
+            self.swap_channel_draft(old, new);
+            self.on_channel_changed();
+        }
+        if self.select_channel.is_shown {
+            // the open switcher was built with the previous visibility
+            let hide_muted = self.hides_muted_channels();
+            self.select_channel.reset(&*self.storage, hide_muted);
+        }
+    }
+
+    /// Index into [`App::channels`] of the channel drawn at the given row of the channel list
+    pub fn channel_index_at_view_row(&self, row: usize) -> Option<usize> {
+        self.visible_channel_indices()
+            .nth(self.channels_view.offset() + row)
     }
 
     pub fn handle_event(&mut self, event: Event) -> anyhow::Result<()> {

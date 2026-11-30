@@ -111,7 +111,10 @@ fn draw_select_channel_popup(f: &mut Frame, select_channel: &mut SelectChannel) 
 
 fn draw_channels(f: &mut Frame, app: &mut App, area: Rect) {
     let channel_list_width = area.width.saturating_sub(2) as usize;
-    let channels = app.channels().iter().map(|channel| {
+    // hidden (muted) channels are left out of the list, but stay in `app.channels`
+    let visible: Vec<usize> = app.visible_channel_indices().collect();
+    let channels = visible.iter().map(|&idx| {
+        let channel = &app.channels.items[idx];
         let unread_messages_label = if channel.unread_messages != 0 {
             format!(" ({})", channel.unread_messages)
         } else {
@@ -136,15 +139,35 @@ fn draw_channels(f: &mut Frame, app: &mut App, area: Rect) {
         ListItem::new(label)
     });
 
+    // mark the list while muted channels are revealed for this session
+    let title = if app.config.hide_muted_channels && !app.hides_muted_channels() {
+        "Channels (+muted)"
+    } else {
+        "Channels"
+    };
     let channels = List::new(channels)
-        .block(Block::default().borders(Borders::ALL).title("Channels"))
+        .block(Block::default().borders(Borders::ALL).title(title))
         .highlight_style(Style::default().reversed());
+
+    // `app.channels.state` selects an index into all channels, the list widget one into the drawn
+    // channels, so translate between them and keep the view's scroll offset across frames
+    let selected_in_view = app
+        .channels
+        .state
+        .selected()
+        .and_then(|selected| visible.iter().position(|&idx| idx == selected));
+    app.channels_view.select(selected_in_view);
     let no_channels = channels.is_empty();
-    f.render_stateful_widget(channels, area, &mut app.channels.state);
+    f.render_stateful_widget(channels, area, &mut app.channels_view);
 
     if no_channels {
+        let text = if app.channels.items.is_empty() {
+            "No channels\n(Channels will be added on incoming messages)"
+        } else {
+            "No visible channels\n(All channels are muted and hidden; F2 reveals them)"
+        };
         f.render_widget(
-            Paragraph::new("No channels\n(Channels will be added on incoming messages)")
+            Paragraph::new(text)
                 .wrap(Wrap { trim: true })
                 .centered()
                 .block(Block::default().padding(Padding::top(area.height / 2))),
@@ -997,7 +1020,10 @@ fn bindings_mode<'a>(app: &App, mode: &WindowMode) -> Vec<Line<'a>> {
 fn help_indicators<'a>() -> Vec<Line<'a>> {
     let indicators: &[(&str, &str)] = &[
         ("(N)", "N unread messages in channel"),
-        ("[M]", "Channel is muted (notifications silenced)"),
+        (
+            "[M]",
+            "Channel is muted (notifications silenced, hidden unless revealed)",
+        ),
         ("[T]", "Someone is typing in channel"),
         ("○", "Message sent"),
         ("◉", "Message delivered"),

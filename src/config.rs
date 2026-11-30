@@ -69,6 +69,12 @@ pub struct Config {
     /// Whether to replace emojis with their CLDR short names in the message text
     #[serde(default)]
     pub replace_emoji_with_names: bool,
+    /// Whether to hide muted channels from the channel list and the channel switcher
+    ///
+    /// Hidden channels can be revealed for the current session with the
+    /// `toggle_hidden_channels` command (`alt-h` by default).
+    #[serde(default = "default_true")]
+    pub hide_muted_channels: bool,
 }
 
 /// String that is not empty and not whitespace only
@@ -242,6 +248,7 @@ impl Config {
             keybindings: ModeKeybindingConfig::default(),
             device_name: None,
             replace_emoji_with_names: false,
+            hide_muted_channels: true,
         }
     }
 
@@ -498,6 +505,17 @@ mod tests {
         assert_eq!(parse("").unwrap().device_name, None);
         assert!(parse("device_name = \"\"").is_err());
         assert!(parse("device_name = \"  \"").is_err());
+    }
+
+    #[test]
+    fn test_hide_muted_channels_defaults_to_true() {
+        let parse = |s: &str| toml::from_str::<Config>(&format!("{s}\n{BASE}")).unwrap();
+        const BASE: &str = "[user]\ndisplay_name = \"a\"";
+
+        // muted channels are hidden unless the config opts out
+        assert!(parse("").hide_muted_channels);
+        assert!(parse("hide_muted_channels = true").hide_muted_channels);
+        assert!(!parse("hide_muted_channels = false").hide_muted_channels);
     }
 
     #[test]

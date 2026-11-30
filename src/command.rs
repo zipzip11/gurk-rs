@@ -227,6 +227,8 @@ pub enum Command {
     OpenFile,
     #[strum(props(desc = "Toggle mute for the selected channel"))]
     ToggleMuteChannel,
+    #[strum(props(desc = "Toggle visibility of hidden (muted) channels"))]
+    ToggleHiddenChannels,
     #[strum(props(desc = "Toggle channel list pane visibility"))]
     ToggleChannelList,
     // ReplyMessage,
@@ -498,6 +500,9 @@ backspace = "delete_character previous"
 delete = "delete_character next"
 tab = "react"
 alt-m = "toggle_mute_channel"
+F3 = "toggle_mute_channel"
+alt-h = "toggle_hidden_channels"
+F2 = "toggle_hidden_channels"
 alt-l = "toggle_channel_list"
 ctrl-o = "open_editor"
 

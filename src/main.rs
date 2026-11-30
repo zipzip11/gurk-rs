@@ -353,8 +353,7 @@ async fn run(config: Config, passphrase: Passphrase, relink: bool) -> anyhow::Re
                     let row = event.row;
                     if let Some(channel_idx) =
                         ui::coords_within_channels_view(terminal.get_frame().area(), col, row)
-                            .map(|(_, row)| row as usize)
-                            .filter(|&idx| idx < app.channels.items.len())
+                            .and_then(|(_, row)| app.channel_index_at_view_row(row as usize))
                     {
                         let old = app.selected_channel_id();
                         app.channels.state.select(Some(channel_idx));
